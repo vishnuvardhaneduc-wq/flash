@@ -30,12 +30,12 @@ export async function GET(
       } catch {}
     }
 
-    // 0. Cache-aside check in Upstash Redis
+    // 0. Cache-aside check in Upstash Redis (only serve cached LIVE data)
     const cacheKey = `rg_status:${number}`
     const cached = await RedisCache.get<TrainDetail>(cacheKey)
-    if (cached) {
+    if (cached && cached.dataOrigin === "LIVE") {
       return successResponse(cached, {
-        dataOrigin: cached.dataOrigin || "LIVE",
+        dataOrigin: "LIVE",
         freshness: "FRESH",
         dataUpdatedAt: cached.observedAt || new Date().toISOString(),
       })
@@ -45,7 +45,7 @@ export async function GET(
     try {
       const liveTrain = await RailCoreProvider.getLiveStatus(number)
       if (liveTrain) {
-        await RedisCache.set(cacheKey, liveTrain, 30)
+        await RedisCache.set(cacheKey, liveTrain, 90)
         return successResponse(liveTrain, {
           dataOrigin: "LIVE",
           freshness: "FRESH",

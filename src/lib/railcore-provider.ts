@@ -55,8 +55,11 @@ interface RailCoreLiveResponse {
 }
 
 export class RailCoreProvider {
-  private static apiKey = process.env.RAILCORE_API_KEY || ""
   private static baseUrl = "https://ir.railcore.tech/v1"
+
+  private static getApiKey(): string {
+    return process.env.RAILCORE_API_KEY || ""
+  }
 
   // 1. Search any train across Indian Railways
   static async searchTrains(query: string): Promise<Array<{
@@ -74,21 +77,26 @@ export class RailCoreProvider {
 
     // Check Redis cache first
     const cacheKey = `rc_search:${q}`
+    const lastSearchKey = `rc_search_last:${q}`
     const cached = await RedisCache.get<any[]>(cacheKey)
     if (cached) return cached
+
+    const apiKey = this.getApiKey()
+    if (!apiKey) return []
 
     try {
       const url = `${this.baseUrl}/trains/search?q=${encodeURIComponent(q)}`
       const res = await fetch(url, {
         headers: {
-          "X-RailCore-Key": this.apiKey,
+          "X-RailCore-Key": apiKey,
         },
         next: { revalidate: 3600 }, // 1 hour cache
       })
 
       if (!res.ok) {
         console.warn(`[RailCore] Search returned ${res.status}`)
-        return []
+        const staleSearch = await RedisCache.get<any[]>(lastSearchKey)
+        return staleSearch || []
       }
 
       const json = await res.json()
@@ -103,12 +111,14 @@ export class RailCoreProvider {
         delayMinutes: 0,
       }))
 
-      // Cache search results in Redis for 10 minutes
-      await RedisCache.set(cacheKey, mapped, 600)
+      // Cache search results in Redis for 30 minutes + 24h stale backup
+      await RedisCache.set(cacheKey, mapped, 1800)
+      await RedisCache.set(lastSearchKey, mapped, 86400)
       return mapped
     } catch (err) {
       console.warn("[RailCore] Search error:", err)
-      return []
+      const staleSearch = await RedisCache.get<any[]>(lastSearchKey)
+      return staleSearch || []
     }
   }
 
@@ -117,23 +127,29 @@ export class RailCoreProvider {
     const num = trainNumber.trim()
     if (!num) return null
 
-    // Check Redis cache first (TTL 30s)
+    // Check Redis cache first (TTL 120s)
     const cacheKey = `rc_live:${num}`
+    const lastLiveKey = `rc_live_last:${num}`
     const cached = await RedisCache.get<TrainDetail>(cacheKey)
     if (cached) return cached
+
+    const apiKey = this.getApiKey()
+    if (!apiKey) {
+      return await RedisCache.get<TrainDetail>(lastLiveKey)
+    }
 
     try {
       const url = `${this.baseUrl}/trains/${encodeURIComponent(num)}/live`
       const res = await fetch(url, {
         headers: {
-          "X-RailCore-Key": this.apiKey,
+          "X-RailCore-Key": apiKey,
         },
         cache: "no-store",
       })
 
       if (!res.ok) {
-        console.warn(`[RailCore] Live status returned ${res.status}`)
-        return null
+        console.warn(`[RailCore] Live status returned ${res.status}, checking last-known live snapshot`)
+        return await RedisCache.get<TrainDetail>(lastLiveKey)
       }
 
       const json: RailCoreLiveResponse = await res.json()
@@ -220,12 +236,13 @@ export class RailCoreProvider {
         observedAt: d.last_reported_at || new Date().toISOString(),
       }
 
-      // Cache live status in Redis for 30s
-      await RedisCache.set(cacheKey, trainDetail, 30)
+      // Cache live status in Redis for 120s + 24h last-known live fallback
+      await RedisCache.set(cacheKey, trainDetail, 120)
+      await RedisCache.set(lastLiveKey, trainDetail, 86400)
       return trainDetail
     } catch (err) {
       console.warn("[RailCore] Live fetch error:", err)
-      return null
+      return await RedisCache.get<TrainDetail>(lastLiveKey)
     }
   }
 }

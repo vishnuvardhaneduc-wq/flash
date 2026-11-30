@@ -23,9 +23,9 @@ export function useTrainStatus(trainNumber: string) {
       return await res.json()
     },
     enabled: typeof window !== "undefined" && Boolean(trainNumber),
-    refetchInterval: 30000, // Poll every 30s when tab is active
-    refetchIntervalInBackground: false, // Pause polling when tab is hidden (FR-007)
-    staleTime: 15000,
+    refetchInterval: 60000, // Poll every 60s to respect provider rate limits (FR-007)
+    refetchIntervalInBackground: false, // Pause polling when tab is hidden
+    staleTime: 45000,
     placeholderData: keepPreviousData, // Keep last known data on refresh failure
     retry: 2,
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 10000),
